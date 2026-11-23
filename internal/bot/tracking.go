@@ -359,11 +359,17 @@ func (tr *Tracking) processGuildMembers(guildID snowflake.ID) {
 	added, online := 0, 0
 	for i := 0; i < total; i += chunkSize {
 		for _, m := range members[i:min(i+chunkSize, total)] {
+			if b.hasLeft(guildID) {
+				tlog.Info("Bot left %s during member enumeration; stopping", name)
+				return
+			}
 			if m.User.Bot || tr.isOptedOut(m.User.ID) {
 				continue
 			}
-			tr.db.AddMember(gid, i64(m.User.ID), userTag(m.User), storedNickname(m), joinTimestamp(m, 0),
-				b.memberRoleNames(guildID, m.RoleIDs))
+			if !tr.db.AddMember(gid, i64(m.User.ID), userTag(m.User), storedNickname(m), joinTimestamp(m, 0),
+				b.memberRoleNames(guildID, m.RoleIDs)) {
+				continue
+			}
 			if b.isOnline(guildID, m.User.ID) {
 				tr.db.UpdateLastSeen(gid, i64(m.User.ID), 0)
 				online++
@@ -373,6 +379,10 @@ func (tr *Tracking) processGuildMembers(guildID snowflake.ID) {
 		if (i+chunkSize)%1000 == 0 || i+chunkSize >= total {
 			tlog.Info("Processed %d/%d members from %s", min(i+chunkSize, total), total, name)
 		}
+	}
+	if b.hasLeft(guildID) { // left after the last check above
+		tlog.Info("Bot left %s during member enumeration; stopping", name)
+		return
 	}
 	tlog.Info("Completed member enumeration for %s: added %d members (%d online, %d offline)", name, added, online, added-online)
 	tr.initializeMemberPositions(guildID, name, true)

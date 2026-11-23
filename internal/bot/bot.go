@@ -359,6 +359,14 @@ func (b *Bot) guildName(id snowflake.ID) string {
 	return id.String()
 }
 
+// hasLeft reports whether the bot is no longer in the guild. An outage also
+// uncaches a guild, but marks it unavailable first. The guild is looked up
+// again last, in case an outage ended between the first two lookups.
+func (b *Bot) hasLeft(id snowflake.ID) bool {
+	cached := func() bool { _, ok := b.Client.Caches.Guild(id); return ok }
+	return !cached() && !b.Client.Caches.IsGuildUnavailable(id) && !cached()
+}
+
 // shardOf is the shard a guild belongs to.
 func (b *Bot) shardOf(guildID snowflake.ID) int {
 	if b.shardCount <= 1 {
