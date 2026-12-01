@@ -2,7 +2,7 @@
 
 A Discord bot for monitoring and tracking member activity across servers: joins, leaves, nickname and role changes, presence (last seen) and message activity.
 
-This is the Go version of LastSeen. It behaves exactly like the Python bot: same commands, buttons, dialogs, texts and translations. It also uses the same database, so an existing `lastseen_bot.db` works as-is. It builds to a single self-contained program for Windows and Linux; nothing else needs installing to run it.
+This is the Go version of LastSeen. It started as a faithful port of the Python bot and now has features of its own. It still uses the same database, so an existing `lastseen_bot.db` from the Python bot works as-is. It builds to a single self-contained program for Windows and Linux; nothing else needs installing to run it.
 
  - Invite LastSeen into your Discord Server: [Invite Bot](https://discord.com/oauth2/authorize?client_id=1068871708322320445)
  - Get support in our Community Discord Server: [Get Support](https://discord.gg/d3N5sd58fh)
@@ -434,7 +434,7 @@ LastSeen-Go/
 │   │   ├── interact.go      #   buttons, menus, dialogs, command dispatch
 │   │   ├── registry.go      #   command → handler table
 │   │   ├── commands.json    #   slash command definitions synced to Discord
-│   │   └── testdata/        #   reference output from the Python bot (golden tests)
+│   │   └── testdata/        #   expected view layouts and values (golden tests)
 │   ├── db/                  # SQLite database (same schema as the Python bot)
 │   ├── config/              # .env loading
 │   ├── locale/              # translations
@@ -445,7 +445,7 @@ LastSeen-Go/
 ├── deploy/
 │   ├── install.sh           # Linux installer/updater (run with sudo)
 │   └── lastseen.service     # systemd service
-├── tools/gen_pyref.py       # regenerates the golden-test reference data from the Python bot
+├── tools/gen_pyref.py       # generated the original golden-test data from the Python bot (no longer used)
 └── build.ps1                # builds the Windows and Linux folders in dist/
 ```
 
@@ -459,11 +459,7 @@ go vet ./...
 go test ./...
 ```
 
-The tests include **golden tests** that compare the Go bot with the Python bot. They cover the button layout of every view in every language, duration parsing, markdown escaping and member-state reconciliation, using reference data in `internal/bot/testdata/pyref.json`. If the Python bot changes, regenerate that file with the Python bot's virtual environment:
-
-```bash
-python tools/gen_pyref.py <path-to-LastSeen-Python>
-```
+The tests include **golden tests** for the button layout of every view in every language, duration parsing, markdown escaping and member-state reconciliation, using reference data in `internal/bot/testdata/pyref.json`. That file was first generated from the Python bot, but the Go bot no longer has to match it: when you change a view on purpose, update the expected data in the file by hand. Don't regenerate it with `tools/gen_pyref.py`, which would undo the changes made since the port.
 
 The list of valid time zones (`internal/tzdb/zones_gen.go`) is generated from the time zone database that comes with Go. After upgrading Go, regenerate it; a test fails as a reminder when it's out of date:
 

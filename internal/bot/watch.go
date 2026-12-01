@@ -464,7 +464,8 @@ func (w *Watch) cmdList(ix *Ix) {
 		ix.Respond(embedMsg(embeds[0], true))
 		return
 	}
-	ix.Respond(Msg{Embeds: embeds[:1], View: w.b.newPaginationView(embeds, ix.User.ID, lang, nil), Ephemeral: true})
+	p := pager{pages: len(embeds), render: func(i int) discord.Embed { return embeds[i] }, timeout: 180 * time.Second}
+	ix.Respond(Msg{Embeds: embeds[:1], View: w.b.pagerView(p, ix.User.ID, lang), Ephemeral: true})
 }
 
 func (w *Watch) formatWatchLine(wt *db.Watch, lang string, viewerID int64) string {

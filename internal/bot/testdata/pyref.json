@@ -362,6 +362,13 @@
       "label": "💓 Community Pulse",
       "emoji": "",
       "disabled": false
+     },
+     {
+      "type": 2,
+      "style": 1,
+      "label": "💤 Inactive Members",
+      "emoji": "",
+      "disabled": false
      }
     ],
     [
@@ -931,6 +938,13 @@
       "type": 2,
       "style": 1,
       "label": "💓 Pulso de la comunidad",
+      "emoji": "",
+      "disabled": false
+     },
+     {
+      "type": 2,
+      "style": 1,
+      "label": "💤 Miembros inactivos",
       "emoji": "",
       "disabled": false
      }
@@ -1504,6 +1518,13 @@
       "label": "💓 Pouls de la communauté",
       "emoji": "",
       "disabled": false
+     },
+     {
+      "type": 2,
+      "style": 1,
+      "label": "💤 Membres inactifs",
+      "emoji": "",
+      "disabled": false
      }
     ],
     [
@@ -2075,6 +2096,13 @@
       "label": "💓 Community-puls",
       "emoji": "",
       "disabled": false
+     },
+     {
+      "type": 2,
+      "style": 1,
+      "label": "💤 Inactieve leden",
+      "emoji": "",
+      "disabled": false
      }
     ],
     [
@@ -2644,6 +2672,13 @@
       "type": 2,
       "style": 1,
       "label": "💓 Puls społeczności",
+      "emoji": "",
+      "disabled": false
+     },
+     {
+      "type": 2,
+      "style": 1,
+      "label": "💤 Nieaktywni członkowie",
       "emoji": "",
       "disabled": false
      }

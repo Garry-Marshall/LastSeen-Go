@@ -524,7 +524,43 @@ func (b *Bot) cmdInactive(ix *Ix) {
 	if hasDays {
 		inactiveDays = days
 	}
-	members := b.DB.GetInactiveMembers(gid, inactiveDays)
+	p := b.inactivePager(cfg, inactiveDays, true, lang)
+	clog.Info("User %s used /inactive in guild %s with threshold %d", userTag(ix.User), ix.GuildName(), inactiveDays)
+	clog.Info("Found %d inactive members (>%d days)", p.count, inactiveDays)
+	if p.count == 0 {
+		ix.Followup(embedMsg(p.render(0), eph))
+		return
+	}
+	p.timeout = 180 * time.Second
+	ix.Followup(Msg{Embeds: []discord.Embed{p.render(0)}, View: b.pagerView(p.pager, ix.User.ID, lang), Ephemeral: eph})
+}
+
+// inactiveLine is one inactive member: "• **Nickname** (username) — last
+// seen …", or just the bold username when there is no nickname.
+func inactiveLine(m *db.Member, lang string) string {
+	user := escapeMarkdown(orText(m.Username, t("common.unknown", lang)))
+	name := "**" + user + "**"
+	if nick := strOr(m.Nickname, ""); nick != "" && nick != m.Username {
+		name = "**" + escapeMarkdown(nick) + "** (" + user + ")"
+	}
+	if truthy(m.LastSeen) {
+		return t("commands.inactive.member_line", lang, "name", name, "when", fmtTS(*m.LastSeen, "R", lang))
+	}
+	return t("commands.inactive.member_line_never", lang, "name", name)
+}
+
+// inactiveListing is a pager over the inactive members, and how many there are.
+type inactiveListing struct {
+	pager
+	count int
+}
+
+// inactivePager lists the members inactive for more than days, 8 per page,
+// with their CSV export. With nobody to list, its one page explains why;
+// cmdHint adds the "/inactive days:N" tip when the bot is too new for days.
+func (b *Bot) inactivePager(cfg *db.GuildConfig, days int, cmdHint bool, lang string) inactiveListing {
+	gid := cfg.GuildID
+	members := b.DB.GetInactiveMembers(gid, days)
 	if tracked := b.DB.GetTrackedUserIDs(gid); tracked != nil {
 		keep := map[int64]bool{}
 		for _, id := range tracked.IDs {
@@ -538,47 +574,48 @@ func (b *Bot) cmdInactive(ix *Ix) {
 		}
 		members = filtered
 	}
-	clog.Info("User %s used /inactive in guild %s with threshold %d", userTag(ix.User), ix.GuildName(), inactiveDays)
-	clog.Info("Found %d inactive members (>%d days)", len(members), inactiveDays)
+	l := inactiveListing{pager: pager{pages: 1, exportName: "inactive_members"}, count: len(members)}
 
 	if len(members) == 0 {
-		e := newEmbed(t("commands.inactive.empty_title", lang), ColorBlue)
-		addedAt := cfg.AddedAt
-		trackedDays := int(math.Floor((float64(time.Now().UnixMicro())/1e6 - float64(addedAt)) / 86400))
-		if inactiveDays > trackedDays {
-			e.Description = t("commands.inactive.too_early_desc", lang, "days", inactiveDays, "tracked_days", trackedDays,
-				"joined", fmtTS(addedAt, "R", lang), "ready", fmtTS(addedAt+int64(inactiveDays)*86400, "R", lang))
-			if trackedDays >= 1 {
-				e.Description += t("commands.inactive.too_early_hint", lang, "tracked_days", trackedDays)
+		l.render = func(int) discord.Embed {
+			e := newEmbed(t("commands.inactive.empty_title", lang), ColorBlue)
+			addedAt := cfg.AddedAt
+			trackedDays := int(math.Floor((float64(time.Now().UnixMicro())/1e6 - float64(addedAt)) / 86400))
+			if days > trackedDays {
+				e.Description = t("commands.inactive.too_early_desc", lang, "days", days, "tracked_days", trackedDays,
+					"joined", fmtTS(addedAt, "R", lang), "ready", fmtTS(addedAt+int64(days)*86400, "R", lang))
+				if cmdHint && trackedDays >= 1 {
+					e.Description += t("commands.inactive.too_early_hint", lang, "tracked_days", trackedDays)
+				}
+			} else {
+				e.Description = t("commands.inactive.empty_desc", lang, "days", days)
 			}
-		} else {
-			e.Description = t("commands.inactive.empty_desc", lang, "days", inactiveDays)
+			return e
 		}
-		ix.Followup(embedMsg(e, eph))
-		return
+		return l
 	}
 
-	pages := chunk(members, 8)
-	embeds := make([]discord.Embed, 0, len(pages))
-	export := make([]exportMember, 0, len(members))
-	for i, page := range pages {
-		e := newEmbed(t("commands.inactive.page_title", lang, "days", inactiveDays, "count", len(members),
+	pages := chunk(members, listPageSize)
+	l.pages = len(pages)
+	l.render = func(i int) discord.Embed {
+		e := newEmbed(t("commands.inactive.page_title", lang, "days", days, "count", len(members),
 			"page", i+1, "total", len(pages)), ColorBlue)
-		for _, m := range page {
-			lastSeen := t("common.never", lang)
-			if truthy(m.LastSeen) {
-				lastSeen = fmtTS(*m.LastSeen, "R", lang)
-			}
-			info := t("commands.inactive.member_info", lang, "nickname", strOr(m.Nickname, t("common.not_set", lang)), "last_seen", lastSeen)
-			e.Fields = append(e.Fields, field(orText(m.Username, t("common.unknown", lang)), info, false))
+		var sb strings.Builder
+		for _, m := range pages[i] {
+			sb.WriteString(inactiveLine(m, lang))
 		}
-		embeds = append(embeds, e)
+		e.Description = sb.String()
+		return e
 	}
-	for _, m := range members {
-		export = append(export, exportMember{Username: m.Username, Nickname: strOr(m.Nickname, ""), UserID: m.UserID,
-			LastSeen: m.LastSeen, JoinDate: m.JoinDate, Roles: m.Roles})
+	l.export = func() []exportMember {
+		export := make([]exportMember, 0, len(members))
+		for _, m := range members {
+			export = append(export, exportMember{Username: m.Username, Nickname: strOr(m.Nickname, ""), UserID: m.UserID,
+				LastSeen: m.LastSeen, JoinDate: m.JoinDate, Roles: m.Roles})
+		}
+		return export
 	}
-	ix.Followup(Msg{Embeds: embeds[:1], View: b.newPaginationView(embeds, ix.User.ID, lang, export), Ephemeral: eph})
+	return l
 }
 
 // ==================== /chat-history ====================

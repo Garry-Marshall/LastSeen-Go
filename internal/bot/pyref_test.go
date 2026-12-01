@@ -17,10 +17,11 @@ import (
 	"lastseen/internal/locale"
 )
 
-// Golden tests against testdata/pyref.json, generated from the Python bot by
-// tools/gen_pyref.py: the port must lay out every view (labels, emoji,
-// styles, rows, disabled state) and parse/format values exactly like the
-// original.
+// Golden tests against testdata/pyref.json: how every view is laid out
+// (labels, emoji, styles, rows, disabled state) and how values are parsed and
+// formatted. The file was first generated from the Python bot by
+// tools/gen_pyref.py, but the Go bot no longer has to match Python: when a
+// view changes on purpose, edit the expected data here by hand.
 
 type pyref struct {
 	Views []struct {
@@ -136,11 +137,11 @@ func buildView(b *Bot, name string) *View {
 		return b.journeyView(1, 2, "x", 5, lang)
 	case "pagination":
 		pages, _ := strconv.Atoi(parts[2])
-		var export []exportMember
+		p := pager{pages: pages, render: func(int) discord.Embed { return discord.Embed{} }}
 		if parts[3] == "True" {
-			export = []exportMember{{Username: "a"}}
+			p.export = func() []exportMember { return []exportMember{{Username: "a"}} }
 		}
-		return b.newPaginationView(make([]discord.Embed, pages), 5, lang, export)
+		return b.pagerView(p, 5, lang)
 	}
 	return nil
 }

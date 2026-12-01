@@ -2,6 +2,7 @@ package bot
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -146,6 +147,10 @@ func (b *Bot) userStatsView(guildID snowflake.ID, ownerID snowflake.ID, lang str
 	v.Button(t("commands.stats_view.btn_health", lang), primary, "", 0, panel(func() discord.Embed {
 		return healthEmbed(b.DB.GetServerHealth(gid, nil), b.DB.GetHealthHistory(gid, 12, 7), lang)
 	}))
+	v.Button(t("commands.stats_view.btn_inactive", lang), primary, "", 0, func(ix *Ix) {
+		ix.DeferUpdate()
+		b.showInactiveList(ix, guildID, ownerID, 0, lang)
+	})
 	v.Button(t("commands.stats_view.btn_heatmap", lang), primary, "", 1, panel(func() discord.Embed {
 		tz := "UTC"
 		if cfg := b.DB.GetGuildConfig(gid); cfg != nil {
@@ -174,10 +179,63 @@ func (b *Bot) userStatsView(guildID snowflake.ID, ownerID snowflake.ID, lang str
 	return v
 }
 
-const (
-	participationPreview  = 15 // lurkers/ghosts listed on the panel before "…and N more"
-	participationPageSize = 25 // members per page of a full lurker/ghost list
-)
+// inactiveDayPresets are the thresholds offered by the Inactive Members select.
+var inactiveDayPresets = []int{7, 14, 30, 60, 90, 180, 365}
+
+// showInactiveList is /inactive as a dashboard panel: the threshold is picked
+// from a select menu (0 = the server's configured threshold) instead of typed.
+func (b *Bot) showInactiveList(ix *Ix, guildID, ownerID snowflake.ID, days int, lang string) {
+	cfg := b.DB.GetGuildConfig(i64(guildID))
+	if cfg == nil {
+		ix.Followup(Msg{Content: t("commands.inactive.no_guild_config", lang), Ephemeral: true})
+		return
+	}
+	if days <= 0 {
+		days = cfg.InactiveDays
+	}
+	l := b.inactivePager(cfg, days, false, lang)
+	p := l.pager
+	p.timeout = 300 * time.Second
+	p.placeholder = t("commands.stats_view.inactive_select_placeholder", lang)
+	p.options = inactiveDayOptions(cfg.InactiveDays, days, lang)
+	p.onSelect = func(ix *Ix) {
+		ix.DeferUpdate()
+		next := days
+		if vals := ix.Values(); len(vals) > 0 {
+			next, _ = strconv.Atoi(vals[0])
+		}
+		b.showInactiveList(ix, guildID, ownerID, next, lang)
+	}
+	p.backLabel = t("commands.stats_view.btn_back", lang)
+	p.back = func(ix *Ix) {
+		ix.DeferUpdate()
+		b.returnToOverview(ix, guildID, ownerID, lang)
+	}
+	ix.EditOriginal(Msg{Embeds: []discord.Embed{p.render(0)}, View: b.pagerView(p, ownerID, lang)})
+}
+
+// inactiveDayOptions are the select's thresholds: the presets plus the
+// server's own, marked as its default, with the shown one selected.
+func inactiveDayOptions(serverDays, current int, lang string) []discord.StringSelectMenuOption {
+	days := append([]int(nil), inactiveDayPresets...)
+	if !slices.Contains(days, serverDays) {
+		days = append(days, serverDays)
+		slices.Sort(days)
+	}
+	opts := make([]discord.StringSelectMenuOption, 0, len(days))
+	for _, d := range days {
+		key := "commands.stats_view.inactive_option"
+		if d == serverDays {
+			key = "commands.stats_view.inactive_option_default"
+		}
+		opts = append(opts, discord.StringSelectMenuOption{Label: t(key, lang, "days", d),
+			Value: strconv.Itoa(d), Default: d == current})
+	}
+	return opts
+}
+
+// participationPreview is how many lurkers/ghosts the panel lists before "…and N more".
+const participationPreview = 15
 
 // showParticipation shows the Participation panel with its full-list buttons.
 func (b *Bot) showParticipation(ix *Ix, guildID, ownerID snowflake.ID, lang string) {
@@ -224,7 +282,7 @@ func (b *Bot) showSegmentList(ix *Ix, guildID, ownerID snowflake.ID, ghosts bool
 	} else {
 		members = b.DB.GetLurkers(gid, 30, 0)
 	}
-	pages := chunk(members, participationPageSize)
+	pages := chunk(members, listPageSize)
 	total := max(1, len(pages))
 	render := func(page int) discord.Embed {
 		e := newEmbed(t(titleKey, lang, "count", len(members)), ColorDarkGrey)
@@ -504,7 +562,23 @@ func participationLine(m db.SegmentMember, lang string) string {
 	default:
 		when = t("commands.stats_view.participation_never_seen", lang)
 	}
-	return t("commands.stats_view.participation_line", lang, "name", strOr(m.Nickname, m.Username), "detail", when)
+	return t("commands.stats_view.participation_line", lang, "name", escapeMarkdown(strOr(m.Nickname, m.Username)), "detail", when)
+}
+
+// cappedLines joins lines (each ending in a newline) plus a moreKey line
+// ("…and N more") for the members of total not shown, dropping lines from
+// the end until the result fits an embed field value (1024 characters).
+func cappedLines(lines []string, total int64, moreKey, lang string) string {
+	for n := len(lines); n > 0; n-- {
+		s := strings.Join(lines[:n], "")
+		if total > int64(n) {
+			s += t(moreKey, lang, "count", total-int64(n))
+		}
+		if runeLen(s) <= 1024 {
+			return s
+		}
+	}
+	return t(moreKey, lang, "count", total)
 }
 
 func participationEmbed(seg db.ParticipationSegments, lurkers, ghosts []db.SegmentMember, returnsCount int64, returns []db.MemberReturn, lang string) discord.Embed {
@@ -515,42 +589,29 @@ func participationEmbed(seg db.ParticipationSegments, lurkers, ghosts []db.Segme
 	}
 	e.Description = t("commands.stats_view.participation_desc", lang)
 
-	var ll []string
-	for _, m := range lurkers {
-		ll = append(ll, participationLine(m, lang))
+	segment := func(members []db.SegmentMember, total int64) string {
+		if len(members) == 0 && total == 0 {
+			return t("commands.stats_view.participation_none", lang)
+		}
+		var lines []string
+		for _, m := range members {
+			lines = append(lines, participationLine(m, lang))
+		}
+		return cappedLines(lines, total, "commands.stats_view.participation_more", lang)
 	}
-	if seg.Lurkers > int64(len(lurkers)) {
-		ll = append(ll, t("commands.stats_view.participation_more", lang, "count", seg.Lurkers-int64(len(lurkers))))
-	}
-	value := t("commands.stats_view.participation_none", lang)
-	if len(ll) > 0 {
-		value = strings.Join(ll, "")
-	}
-	e.Fields = append(e.Fields, field(t("commands.stats_view.participation_lurkers_title", lang, "count", seg.Lurkers), value, false))
-
-	var gl []string
-	for _, m := range ghosts {
-		gl = append(gl, participationLine(m, lang))
-	}
-	if seg.Ghosts > int64(len(ghosts)) {
-		gl = append(gl, t("commands.stats_view.participation_more", lang, "count", seg.Ghosts-int64(len(ghosts))))
-	}
-	value = t("commands.stats_view.participation_none", lang)
-	if len(gl) > 0 {
-		value = strings.Join(gl, "")
-	}
-	e.Fields = append(e.Fields, field(t("commands.stats_view.participation_ghosts_title", lang, "count", seg.Ghosts), value, false))
+	e.Fields = append(e.Fields, field(t("commands.stats_view.participation_lurkers_title", lang, "count", seg.Lurkers),
+		segment(lurkers, seg.Lurkers), false))
+	e.Fields = append(e.Fields, field(t("commands.stats_view.participation_ghosts_title", lang, "count", seg.Ghosts),
+		segment(ghosts, seg.Ghosts), false))
 
 	if len(returns) > 0 {
 		var rl []string
 		for _, r := range returns {
-			rl = append(rl, t("commands.stats_view.returns_line", lang, "name", strOr(r.Nickname, r.Username),
+			rl = append(rl, t("commands.stats_view.returns_line", lang, "name", escapeMarkdown(strOr(r.Nickname, r.Username)),
 				"days", r.AwaySeconds/86400, "returned", fmtTS(r.ReturnedAt, "R", lang)))
 		}
-		if returnsCount > int64(len(returns)) {
-			rl = append(rl, t("commands.stats_view.returns_more", lang, "count", returnsCount-int64(len(returns))))
-		}
-		e.Fields = append(e.Fields, field(t("commands.stats_view.returns_title", lang), strings.Join(rl, ""), false))
+		e.Fields = append(e.Fields, field(t("commands.stats_view.returns_title", lang),
+			cappedLines(rl, max(returnsCount, int64(len(returns))), "commands.stats_view.returns_more", lang), false))
 	}
 	return e
 }
@@ -669,7 +730,7 @@ func (b *Bot) leaderboardEmbed(gid int64, days int, lang string) discord.Embed {
 		if i < 3 {
 			medal = medals[i]
 		}
-		lines = append(lines, t("commands.leaderboard.line", lang, "medal", medal, "name", strOr(m.Nickname, m.Username), "count", m.TotalMessages))
+		lines = append(lines, t("commands.leaderboard.line", lang, "medal", medal, "name", escapeMarkdown(strOr(m.Nickname, m.Username)), "count", m.TotalMessages))
 	}
 	e.Description = strings.Join(lines, "\n")
 	e.Footer = &discord.EmbedFooter{Text: t("commands.leaderboard.footer", lang)}

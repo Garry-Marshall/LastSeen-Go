@@ -48,16 +48,9 @@ func csvQuoteAll(rows [][]string) string {
 	return sb.String()
 }
 
-// newPaginationView is PaginationView: first/prev/next/last buttons and an
-// optional CSV export, usable only by its owner.
-func (b *Bot) newPaginationView(embeds []discord.Embed, ownerID snowflake.ID, lang string, export []exportMember) *View {
-	p := pager{pages: len(embeds), render: func(i int) discord.Embed { return embeds[i] },
-		exportName: "inactive_members", timeout: 180 * time.Second}
-	if len(export) > 0 {
-		p.export = func() []exportMember { return export }
-	}
-	return b.pagerView(p, ownerID, lang)
-}
+// listPageSize is how many members a page of a one-line-per-member list shows
+// (inactive members, lurkers, ghosts).
+const listPageSize = 25
 
 // pager describes a paginated message for pagerView.
 type pager struct {
@@ -65,12 +58,18 @@ type pager struct {
 	render     func(page int) discord.Embed // builds a page when it is shown
 	export     func() []exportMember        // CSV rows, built on click; nil hides the export button
 	exportName string                       // CSV file name prefix
-	back       func(ix *Ix)                 // optional Back button, on its own row
+	back       func(ix *Ix)                 // optional Back button, on the last row
 	backLabel  string
 	timeout    time.Duration
+
+	// Optional select menu on its own row between the buttons and Back.
+	placeholder string
+	options     []discord.StringSelectMenuOption
+	onSelect    func(ix *Ix)
 }
 
-// pagerView is the pagination view behind newPaginationView: pages are
+// pagerView is PaginationView: first/prev/next/last buttons, an optional CSV
+// export, select menu and Back button, usable only by its owner. Pages are
 // rendered on demand, so long lists cost nothing until they are viewed.
 func (b *Bot) pagerView(p pager, ownerID snowflake.ID, lang string) *View {
 	v := b.newView(p.timeout).ownerOnly(ownerID, lang)
@@ -130,8 +129,11 @@ func (b *Bot) pagerView(p pager, ownerID snowflake.ID, lang string) *View {
 			Ephemeral: true,
 		})
 	})
+	if p.onSelect != nil {
+		v.Select(p.placeholder, p.options, 1, 1, 1, p.onSelect)
+	}
 	if p.back != nil {
-		v.Button(p.backLabel, discord.ButtonStyleSecondary, "", 1, p.back)
+		v.Button(p.backLabel, discord.ButtonStyleSecondary, "", 2, p.back)
 	}
 	if p.pages <= 1 {
 		first.Disabled, prev.Disabled, next.Disabled, last.Disabled = true, true, true, true
