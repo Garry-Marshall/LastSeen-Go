@@ -153,11 +153,10 @@ func (b *Bot) userStatsView(guildID snowflake.ID, ownerID snowflake.ID, lang str
 		}
 		return heatmapEmbed(b.DB.GetServerActivityWindows(gid, 30, tz, nil), tz, lang)
 	}))
-	v.Button(t("commands.stats_view.btn_participation", lang), primary, "", 1, panel(func() discord.Embed {
-		since := nowUnix() - 30*86400
-		return participationEmbed(b.DB.GetParticipationSegments(gid, 30, nil), b.DB.GetLurkers(gid, 30, 15),
-			b.DB.GetGhosts(gid, 30, 15), b.DB.CountReturns(gid, since), b.DB.GetRecentReturns(gid, since, 5), lang)
-	}))
+	v.Button(t("commands.stats_view.btn_participation", lang), primary, "", 1, func(ix *Ix) {
+		ix.DeferUpdate()
+		b.showParticipation(ix, guildID, ownerID, lang)
+	})
 	v.Button(t("commands.stats_view.btn_lifecycle", lang), primary, "", 1, panel(func() discord.Embed {
 		return lifecycleEmbed(b.DB.GetLifecycleSegments(gid), lang)
 	}))
@@ -173,6 +172,101 @@ func (b *Bot) userStatsView(guildID snowflake.ID, ownerID snowflake.ID, lang str
 			Files: []*discord.File{discord.NewFile(name, "", strings.NewReader(report))}, Ephemeral: true})
 	})
 	return v
+}
+
+const (
+	participationPreview  = 15 // lurkers/ghosts listed on the panel before "…and N more"
+	participationPageSize = 25 // members per page of a full lurker/ghost list
+)
+
+// showParticipation shows the Participation panel with its full-list buttons.
+func (b *Bot) showParticipation(ix *Ix, guildID, ownerID snowflake.ID, lang string) {
+	gid := i64(guildID)
+	since := nowUnix() - 30*86400
+	seg := b.DB.GetParticipationSegments(gid, 30, nil)
+	e := participationEmbed(seg, b.DB.GetLurkers(gid, 30, participationPreview), b.DB.GetGhosts(gid, 30, participationPreview),
+		b.DB.CountReturns(gid, since), b.DB.GetRecentReturns(gid, since, 5), lang)
+	ix.EditOriginal(Msg{Embeds: []discord.Embed{e}, View: b.participationView(guildID, ownerID, seg, lang)})
+}
+
+// participationView has a button per non-empty segment opening its full,
+// paginated list, and the way back to the overview.
+func (b *Bot) participationView(guildID, ownerID snowflake.ID, seg db.ParticipationSegments, lang string) *View {
+	v := b.newView(300*time.Second).ownerOnly(ownerID, lang)
+	if seg.Lurkers > 0 {
+		v.Button(t("commands.stats_view.btn_all_lurkers", lang, "count", seg.Lurkers), discord.ButtonStylePrimary, "", 0, func(ix *Ix) {
+			ix.DeferUpdate()
+			b.showSegmentList(ix, guildID, ownerID, false, lang)
+		})
+	}
+	if seg.Ghosts > 0 {
+		v.Button(t("commands.stats_view.btn_all_ghosts", lang, "count", seg.Ghosts), discord.ButtonStylePrimary, "", 0, func(ix *Ix) {
+			ix.DeferUpdate()
+			b.showSegmentList(ix, guildID, ownerID, true, lang)
+		})
+	}
+	v.Button(t("commands.stats_view.btn_back", lang), discord.ButtonStyleSecondary, "", 1, func(ix *Ix) {
+		ix.DeferUpdate()
+		b.returnToOverview(ix, guildID, ownerID, lang)
+	})
+	return v
+}
+
+// showSegmentList shows every lurker (or ghost) in a pager with CSV export
+// and a button back to the Participation panel.
+func (b *Bot) showSegmentList(ix *Ix, guildID, ownerID snowflake.ID, ghosts bool, lang string) {
+	gid := i64(guildID)
+	titleKey, exportName := "commands.stats_view.participation_lurkers_title", "lurkers"
+	var members []db.SegmentMember
+	if ghosts {
+		titleKey, exportName = "commands.stats_view.participation_ghosts_title", "ghosts"
+		members = b.DB.GetGhosts(gid, 30, 0)
+	} else {
+		members = b.DB.GetLurkers(gid, 30, 0)
+	}
+	pages := chunk(members, participationPageSize)
+	total := max(1, len(pages))
+	render := func(page int) discord.Embed {
+		e := newEmbed(t(titleKey, lang, "count", len(members)), ColorDarkGrey)
+		e.Description = t("commands.stats_view.participation_none", lang)
+		if page < len(pages) {
+			var sb strings.Builder
+			for _, m := range pages[page] {
+				sb.WriteString(participationLine(m, lang))
+			}
+			e.Description = sb.String()
+		}
+		e.Footer = &discord.EmbedFooter{Text: t("commands.search_view.footer", lang, "page", page+1, "total", total)}
+		return e
+	}
+	p := pager{pages: total, render: render, exportName: exportName, timeout: 300 * time.Second,
+		backLabel: t("commands.stats_view.btn_back_participation", lang),
+		back: func(ix *Ix) {
+			ix.DeferUpdate()
+			b.showParticipation(ix, guildID, ownerID, lang)
+		}}
+	if len(members) > 0 {
+		p.export = func() []exportMember { return b.segmentExport(gid, members) }
+	}
+	ix.EditOriginal(Msg{Embeds: []discord.Embed{render(0)}, View: b.pagerView(p, ownerID, lang)})
+}
+
+// segmentExport turns lurkers/ghosts into CSV rows, adding the join date and
+// roles from the stored members.
+func (b *Bot) segmentExport(gid int64, members []db.SegmentMember) []exportMember {
+	full := map[int64]*db.Member{}
+	for _, m := range b.DB.GetGuildMembers(gid, false) {
+		full[m.UserID] = m
+	}
+	out := make([]exportMember, 0, len(members))
+	for _, m := range members {
+		row := exportMember{Username: m.Username, Nickname: strOr(m.Nickname, ""), UserID: m.UserID, LastSeen: m.LastSeen}
+		if f := full[m.UserID]; f != nil {
+			row.JoinDate, row.Roles = f.JoinDate, f.Roles
+		}
+		out = append(out, row)
+	}
+	return out
 }
 
 // backView is the one-button view returning to the overview.
@@ -399,6 +493,20 @@ func heatmapEmbed(w db.ActivityWindows, tz, lang string) discord.Embed {
 	return e
 }
 
+// participationLine is one lurker/ghost entry: name and when last seen.
+func participationLine(m db.SegmentMember, lang string) string {
+	var when string
+	switch {
+	case m.LastSeen != nil && *m.LastSeen == 0:
+		when = t("commands.stats_view.participation_online_now", lang)
+	case truthy(m.LastSeen):
+		when = t("commands.stats_view.participation_last_seen", lang, "when", fmtTS(*m.LastSeen, "R", lang))
+	default:
+		when = t("commands.stats_view.participation_never_seen", lang)
+	}
+	return t("commands.stats_view.participation_line", lang, "name", strOr(m.Nickname, m.Username), "detail", when)
+}
+
 func participationEmbed(seg db.ParticipationSegments, lurkers, ghosts []db.SegmentMember, returnsCount int64, returns []db.MemberReturn, lang string) discord.Embed {
 	e := newEmbed(t("commands.stats_view.participation_title", lang), ColorDarkGrey)
 	if seg.Lurkers == 0 && seg.Ghosts == 0 && len(returns) == 0 {
@@ -406,20 +514,10 @@ func participationEmbed(seg db.ParticipationSegments, lurkers, ghosts []db.Segme
 		return e
 	}
 	e.Description = t("commands.stats_view.participation_desc", lang)
-	name := func(m db.SegmentMember) string { return strOr(m.Nickname, m.Username) }
 
 	var ll []string
 	for _, m := range lurkers {
-		var when string
-		switch {
-		case m.LastSeen != nil && *m.LastSeen == 0:
-			when = t("commands.stats_view.participation_online_now", lang)
-		case truthy(m.LastSeen):
-			when = t("commands.stats_view.participation_last_seen", lang, "when", fmtTS(*m.LastSeen, "R", lang))
-		default:
-			when = t("commands.stats_view.participation_never_seen", lang)
-		}
-		ll = append(ll, t("commands.stats_view.participation_line", lang, "name", name(m), "detail", when))
+		ll = append(ll, participationLine(m, lang))
 	}
 	if seg.Lurkers > int64(len(lurkers)) {
 		ll = append(ll, t("commands.stats_view.participation_more", lang, "count", seg.Lurkers-int64(len(lurkers))))
@@ -432,11 +530,7 @@ func participationEmbed(seg db.ParticipationSegments, lurkers, ghosts []db.Segme
 
 	var gl []string
 	for _, m := range ghosts {
-		when := t("commands.stats_view.participation_never_seen", lang)
-		if truthy(m.LastSeen) {
-			when = t("commands.stats_view.participation_last_seen", lang, "when", fmtTS(*m.LastSeen, "R", lang))
-		}
-		gl = append(gl, t("commands.stats_view.participation_line", lang, "name", name(m), "detail", when))
+		gl = append(gl, participationLine(m, lang))
 	}
 	if seg.Ghosts > int64(len(ghosts)) {
 		gl = append(gl, t("commands.stats_view.participation_more", lang, "count", seg.Ghosts-int64(len(ghosts))))
